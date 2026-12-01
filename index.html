@@ -581,6 +581,7 @@ function classify(s){
   if (/위탁\s*운영|운영\s*위탁|위탁\s*용역|행사\s*위탁|위탁\s*교육/.test(s)) return 'service';   // '전공박람회 위탁운영비'는 운영비 묶음이 아니라 용역
   // 단기·시간제 근로자 인건비: 개인과 맺는 근로계약이라 견적·수의계약(용역·물품) 대상이 아님 (사용자 실무 기준 2026-11-02)
   if (/인건비|단기\s*근로|단시간\s*근로|근로\s*계약|계약직|시간제\s*(전문\s*)?(상담원|직원|근로)|객원\s*상담원|채용/.test(s)) return 'labor';
+  if (/프로그램\s*(계약|위탁)|(운영|위탁|용역)\s*계약/.test(s)) return 'service';   // '프로그램 계약'은 교육 프로그램 위탁 용역 (사용자 지시 2026-12-01)
   if (/운영\s*지원(비|금)/.test(s)) return 'bundle';
   if (/상품권|기프티콘|모바일\s*쿠폰|쿠폰|유가증권|전자상품권/.test(s)) return 'voucher';
   if (/운영비|진행비|제반\s*경비/.test(s)) return 'bundle';
@@ -1052,7 +1053,8 @@ function readBudgetItems(L, i){
     const l = seg[k];
     if (/합\s*계/.test(l)){
       // 합계 줄이 다섯 칸(배정·기청구·청구 전·본건·청구 후)을 모두 되풀이하면 넷째 칸이 본건 청구액
-      const after = []; for (const x of seg.slice(k + 1)){ if (isNum(x)) after.push(x); else if (x.trim() && after.length) break; if (after.length === 5) break; }
+      const after = []; for (const x of seg.slice(k + 1)){ if (!after.length && /^\d{1,2}$/.test(x.trim())) break;   // 합계 다음이 연번 '1'이면 다른 표(세부 내역)의 머리줄 (2026-12-01)
+        if (isNum(x)) after.push(x); else if (x.trim() && after.length) break; if (after.length === 5) break; }
       const n = (l.match(/([\d,]{3,})/) || [])[1] || (after.length === 5 ? after[3] : fourCol && after.length === 4 ? after[2] : after[0]);
       if (n) reqTotal = conv(n);
       break;
@@ -2204,7 +2206,7 @@ function runChecks(f){
       ...((f.text || '').match(/^\s*\d{1,3}(?:[.,]\d{3})*\.\d{3}(?:[.,]\d{3})*\s*$/gm) || []).filter(t => (t.match(/[.,]/g) || []).length >= 2)].map(t => t.trim()))];
     // '1,320,0000'처럼 쉼표 자리가 틀린 금액(쉼표 뒤가 세 자리가 아님, 숫자 5자리 이상) (2026-11-23 기계설계용역 기안)
     const badComma = [...new Set(((f.text || '').match(/(?<![\d,.])\d{1,4}(?:,\d+)+(?![\d,])/g) || [])
-      .filter(t => t.replace(/,/g, '').length >= 5 && !/^\d{1,3}(,\d{3})+$/.test(t) && t.split(',').slice(1).every(g => g.length >= 3)))];
+      .filter(t => t.replace(/,/g, '').length >= 5 && !/^\d{1,3}(,\d{3})+$/.test(t) && (t.split(',').slice(1).every(g => g.length >= 3) || (t.split(',').slice(1).every(g => g.length >= 2) && t.split(',').pop().length === 3))))];   // '1,57,440'처럼 가운데 두 자리 (2026-12-01)
     if (badComma.length) add('warn', '금액 표기', `쉼표 자리가 맞지 않는 금액이 있습니다: ${badComma.map(t => `${t} → ${Number(t.replace(/,/g, '')).toLocaleString('en-US')}`).join(', ')}`);
     if (typos.length) add('warn', '금액 표기', `쉼표 대신 마침표를 쓴 금액이 있습니다: ${typos.map(t => `${t.trim()} → ${t.replace(/\./g, ',').trim()}`).join(', ')}`);
   }
@@ -2432,7 +2434,7 @@ function runChecks(f){
         add('info', `${label} 항목명`, `항목명은 '${r.content}'인데 내역은 '${r.basis.replace(/\s*\(.*\)$/, '')}'입니다. 기념품이면 내역에 품목·수량을, 행사 운영 물품이면 항목명을 운영비로 맞추세요`);
       // 기념품·설문 보상은 계약으로 보지 않음. 수의계약 한도를 넘는 큰 금액만 계약 판정, 같은 업체 50만 원 초과는 견적만 안내 (사용자 실무 기준 2026-11-05)
       if (!isNaN(a)){
-        if ((f.vat ? a : a * 1.1) > 1.1e7) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label} 계약`, msgC(p[0], p[1]), p[2]));
+        if ((f.vat ? a : a * 1.1) > 1.1e7) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
         else if ((f.vat ? a / 1.1 : a) > 5e5) add('info', `${label} 견적`, '같은 업체에서 추정가격 50만 원 넘게 구매하면 2인 이상 복수견적이 필요합니다', R + '제9조제1항');
       }
       if (SURVEY_REWARD.test(r.content + ' ' + r.basis) && !parseExprs(r.basis).length && !/기프티콘|상품권|기념품|경품|쿠폰/.test(r.content + ' ' + r.basis))
@@ -2482,12 +2484,12 @@ function runChecks(f){
         const what = named.length ? `${named.slice(0, 3).join('·')} 등 물품` : '물품';
         if (est > 5e5 && goodsInBundle.length)
           add('info', `${label} 견적`, `${promoRow ? '' : '운영비 중 '}${what}을 같은 업체에서 추정가격 50만 원 넘게 구매하면 2인 이상 복수견적이 필요합니다`, R + '제9조제1항');
-        if ((f.vat ? a : a * 1.1) > 1.1e7) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label} 계약`, msgC(p[0], p[1]), p[2]));
+        if ((f.vat ? a : a * 1.1) > 1.1e7) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
       }
     }
-    if (r.type === 'goods' && !isNaN(a) && !oneBuy && !onlineSvc(r) && !/활동\s*지원/.test(r.content) && !(progDoc && (f.vat ? a : a * 1.1) <= 1.1e7)) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label} 계약`, msgC(p[0], p[1]), p[2]));
-    if (r.type === 'construction' && !isNaN(a)) procure(a, 'construction', f.vat, sole).forEach(p => add(lvC(p[0]), `${label} 계약`, msgC(p[0], p[1]), p[2]));
-    if (r.type === 'service' && !isNaN(a) && !onlineSvc(r)) procure(a, 'service', f.vat, sole).forEach(p => add(lvC(p[0]), `${label} 계약`, msgC(p[0], p[1]), p[2]));
+    if (r.type === 'goods' && !isNaN(a) && !oneBuy && !onlineSvc(r) && !/활동\s*지원/.test(r.content) && !(progDoc && (f.vat ? a : a * 1.1) <= 1.1e7)) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
+    if (r.type === 'construction' && !isNaN(a)) procure(a, 'construction', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
+    if (r.type === 'service' && !isNaN(a) && !onlineSvc(r)) procure(a, 'service', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
     if (r.type === 'lecture' && !(/원고료/.test(r.content) && !/특강|강사|강연|강의료/.test(r.content))){
       const B = G + '34~35쪽';
       const h = num(r.hours), L = LECT[r.grade];
