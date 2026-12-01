@@ -660,6 +660,17 @@ function parseExprs(s){
     out.push({unit:inner, factors, nums, product:nums.reduce((a, b) => a * b, inner), stated:m[3] ? num(m[3]) : NaN, at:m.index, end:m.index + m[0].length, grouped:true,
               terms:terms.map(t => t.reduce((p, q) => p * q, 1))});
   }
+  // 괄호 안에서 곱셈까지 끝낸 덧셈 식: '+ (200,000 + 150,000 × 2시간 × 1일) = 500,000원' (2026-12-01 HUFSpeech 기안)
+  const re0b = /\(\s*([^()]*\d[^()]*\+[^()]*\d[^()]*)\)\s*=\s*([\d,]+)\s*원?/g;
+  while ((m = re0b.exec(s))){
+    if (out.some(o => m.index < o.end && o.at < m.index + m[0].length)) continue;
+    if (/[^\d,.\s원+×*xX✕가-힣]/.test(m[1]) || !/[×*xX✕]/.test(m[1])) continue;
+    const terms = m[1].split('+').map(t => t.split(/[×*xX✕]/).map(x => num((x.match(/(?<![가-힣\d])\d[\d,.]*/) || [''])[0])));
+    if (terms.some(t => !t.length || t.some(isNaN))) continue;
+    const inner = terms.reduce((a, t) => a + t.reduce((p, q) => p * q, 1), 0);
+    out.push({unit:inner, factors:[], nums:[], product:inner, stated:num(m[2]), at:m.index, end:m.index + m[0].length, grouped:true,
+              terms:terms.map(t => t.reduce((p, q) => p * q, 1))});
+  }
   while ((m = re.exec(s))){
     if (out.some(o => m.index < o.end && o.at < m.index + m[0].length)) continue;
     const factors = m[2].split(/[×*xX✕]/).map(t => t.trim()).filter(Boolean);
@@ -895,7 +906,7 @@ function parseBudgetTable(text){
     if (!t || SKIP_RE.test(t)) continue;
     if (!cur.length && /^\d{1,3}$/.test(t)) continue;                          // 연번
     if (CODE_RE.test(t)) continue;                                              // 사업코드
-    if (!cur.length && PROJ_RE.test(t) && CODE_RE.test(nextTok(k))) continue;  // 사업코드 앞의 예산 사업명
+    if (!cur.length && (PROJ_RE.test(t) || /^\[[^\]]+\]\S/.test(t)) && CODE_RE.test(nextTok(k))) continue;  // 사업코드 앞의 예산 사업명('[혁신]스피치 교육 및 대회'처럼 띄어 써도, 2026-12-01)
     if (fallback && /^([가-하]|\d{1,2})[.)]\s/.test(t) && !cur.length) continue;   // '가. 금액: …' 같은 목차 줄은 건너뜀(보조 규칙일 때만)
     const inlineTotal = t.match(/^(합\s*계|총\s*계|계|총\s*액)\s*[:：]?\s*금?\s*([\d,]{3,})\s*원?$/);
     if (inlineTotal){ sum = fmt(money(inlineTotal[2]) * mult); break; }
@@ -993,6 +1004,8 @@ function parseBudgetTable(text){
       // 같은 행에 "= 금액" 줄이 여러 개 이어질 수 있으므로, 다음 줄도 식이면 계속 모음
       let q = k + 1; while (q < body.length && !body[q]) q++;
       if (q < body.length && (/=\s*[\d,]+\s*원?\s*$/.test(body[q]) || SUB_AMT.test(body[q]) || TAIL_AMT.test(body[q]))) continue;
+      // 식 줄 다음 칸이 금액만 있는 줄이면 그 행의 금액('강사비 | 식… = 2,400,000원 / + 식… = 500,000원 | 2,900,000', 2026-12-01)
+      if (q < body.length && AMT_RE.test(body[q]) && money(body[q]) >= 100){ k = q - 1; continue; }
       if (q < body.length && hasNote && NOTE_LIKE.test(body[q])){ rows.push(makeRow(cur[0], cur.slice(1), '', body[q], mult)); cur = []; k = q; continue; }
       rows.push(makeRow(cur[0], cur.slice(1), '', '', mult)); cur = [];
     } else cur.push(t);
