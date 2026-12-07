@@ -354,6 +354,7 @@ function parseKoreanAmount(s){
 
 /* ───────── 마스킹 ───────── */
 function maskText(text, opt){
+  text = pageClean(text);   // 쪽 나눔(쪽 번호·되풀이 머리줄)을 먼저 정리해야 머리줄이 이름으로 가려지지 않음
   const found = [];
   const ex = (opt.exceptions || []).filter(Boolean);
   // 예외 단어는 자리표시자로 보호
@@ -567,6 +568,46 @@ function maskText(text, opt){
 
 /* ───────── 추출 (규칙 기반, AI 대체 지점) ───────── */
 function linesOf(t){ return t.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
+// 표가 두 쪽에 걸칠 때: 쪽 번호 줄('- 2 -')을 빼고, 다음 쪽에 되풀이된 표 머리줄을 지운다(빈 줄은 그대로 둠).
+// 단, 되풀이 머리줄 바로 앞이 제목 줄('9. 예산항목', '2) 구입 예정 제품', '2). 글로벌캠퍼스 : 14개 학과(부)')이면 따로 있는 표라 그대로 둔다.
+const PAGE_NO_RE = /^-\s*\d{1,3}\s*-$/;
+const PAGE_HEAD_FIRST = /^(연번|순번|번호|구분|내용|항목|사업내용|품명|품목|성명|학과|단과대학|일시|일자|날짜|위치|입찰명|순위|업체명|참가업체명|영역)$/;
+function pageTitleLike(l){
+  if (/[:：]$/.test(l)) return true;
+  const m = l.match(/^(\d{1,2}\.|\d{1,2}\)\.?|\(\d{1,2}\)|[가-하]\.|[가-하]\)|[-•·□■○●◦▶※<])\s*(.*)$/);
+  return !!m && !/\d{1,3}(,\d{3})+|\d\s*원|[×*=]/.test(m[2]);
+}
+function pageClean(text){
+  const raw = text.split(/\r?\n/);
+  const del = new Set();
+  raw.forEach((l, k) => { if (PAGE_NO_RE.test(l.trim())) del.add(k); });
+  const idx = []; raw.forEach((l, k) => { if (l.trim() && !del.has(k)) idx.push(k); });
+  const L = idx.map(k => raw[k].replace(/\s+/g, ''));
+  const isHead = l => l.length <= 20 && !/^[\d,.]+(원)?$/.test(l);
+  const gone = new Set();
+  for (let i = 1; i < L.length; i++){
+    if (!PAGE_HEAD_FIRST.test(L[i]) || PAGE_HEAD_FIRST.test(L[i - 1])) continue;
+    let k = 0; while (i + k < L.length && k < 12 && isHead(L[i + k])) k++;
+    for (let once = k >= 2; once; once = false){   // 머리줄 전체가 같아야 함(일부만 같으면 다른 표)
+      const blk = L.slice(i, i + k).join('|');
+      let found = -1;
+      for (let j = Math.max(0, i - 400); j + k <= i; j++){
+        if (!gone.has(j) && L.slice(j, j + k).join('|') === blk && !(L[j + k] && isHead(L[j + k]))){ found = j; break; }
+      }
+      if (found < 0) continue;
+      // 이어지는 표인지: 번호 행 표면 다음 쪽 첫 번호 = 앞쪽 마지막 번호 + 1, 번호 없는 표면 바로 앞 줄이 금액
+      const first = L[found + k] || '', nx = L[i + k] || '';
+      if (/^\d{1,3}$/.test(first)){
+        if (!/^\d{1,3}$/.test(nx) || +nx < 2 || !L.slice(found + k, i).includes(String(+nx - 1))) break;
+      } else if (!/^\d{1,3}(,\d{3})+(원)?$/.test(L[i - 1])) break;
+      if (L.slice(Math.max(0, i - 3), i).some(x => /^(합계|총계|계)$/.test(x))) break;   // 앞 표가 합계로 끝났으면 새 표
+      if (i + k >= L.length || pageTitleLike(raw[idx[i - 1]].trim())) break;
+      for (let q = i; q < i + k; q++){ gone.add(q); del.add(idx[q]); }
+      i += k - 1; break;
+    }
+  }
+  return del.size ? raw.filter((_, k) => !del.has(k)).join('\n') : text;
+}
 function section(lines, startRe, endRe){
   const i = lines.findIndex(l => startRe.test(l));
   if (i < 0) return [];
@@ -716,6 +757,40 @@ function looseAmounts(basis){
   }
   return out;
 }
+// 품목 단가 표(순번 | 품명 | 규격 | 수량 | 단가 | 금액 | 비고): 순번으로 행을 나누고, 행 안에서 '수량·단가·금액'(수량×단가=금액) 세 칸을 찾음
+// 규격 칸('1920X1080', '4,600ANSI')은 산출근거에 넣지 않음(식으로 오인 방지), 금액 뒤 칸은 비고
+function parseItemPriceTable(L){
+  const isInt = x => /^\d{1,5}$/.test(x);
+  const isAmt = x => /^\d{1,3}(,\d{3})+$|^\d{1,6}$/.test(x);
+  for (let h = 0; h < L.length; h++){
+    if (!/^(순번|번호|연번|No\.?)$/i.test(L[h].replace(/\s+/g, ''))) continue;
+    const head = L.slice(h, h + 10).map(x => x.replace(/\s+/g, ''));
+    const end = head.findIndex((x, k) => k > 0 && x === '1');
+    if (end < 0) continue;
+    const H = head.slice(0, end);
+    if (!H.some(x => /^(품명|품목|항목|내용|장비명)/.test(x)) || !H.some(x => /^수량/.test(x)) || !H.some(x => /^단가/.test(x)) || !H.some(x => /금액|가격|합계/.test(x))) continue;
+    const rows = []; let j = h + end, n = 1, total = '';
+    while (j < L.length && L[j] === String(n)){
+      const cells = []; j++;
+      while (j < L.length && L[j] !== String(n + 1) && !/^(합\s*계|총\s*계|계|소\s*계)$/.test(L[j]) && cells.length < 20) cells.push(L[j++]);
+      let p = -1;
+      for (let q = 1; q + 2 < cells.length + 1 && q + 2 <= cells.length - 1 + 1; q++){
+        const [a, b, c] = [cells[q], cells[q + 1], cells[q + 2]];
+        if (!a || !b || !c) continue;
+        if (isInt(a) && isAmt(b) && isAmt(c) && +a * money(b) === money(c)){ p = q; break; }
+        if (isAmt(a) && isInt(b) && isAmt(c) && money(a) * +b === money(c)){ p = q; [cells[q], cells[q + 1]] = [b, a]; break; }
+      }
+      if (p < 0) return null;
+      rows.push({name:cells[0], qty:cells[p], unit:cells[p + 1], amount:cells[p + 2], note:cells.slice(p + 3).join(' ')});
+      n++;
+    }
+    if (rows.length < 2) continue;
+    if (/^(합\s*계|총\s*계|계)$/.test(L[j] || '') && isAmt(L[j + 1] || '')) total = L[j + 1];
+    return {rows, total};
+  }
+  return null;
+}
+
 function makeRow(content, basisCells, amount, note, mult){
   content = String(content).replace(/^[가-하]\.\s*/, '');   // '가. 건축(인테리어)' → '건축(인테리어)'
   let basis = basisCells.filter(Boolean).join(' ');
@@ -1251,6 +1326,7 @@ function parseQuotes(L){
 }
 
 function extract(masked){
+  masked = pageClean(masked);   // 쪽 나눔(쪽 번호·되풀이 머리줄) 정리
   const L = linesOf(masked);
   const all = L.join('\n');
   const out = {name:'', date:'', dow:'', named:0, extra:false, meal:false, rows:[], sum:'', total:'', totalKo:'', budget:['','','','',''], attach:[], text:all};
@@ -1343,6 +1419,15 @@ function extract(masked){
                  basis:sg.rows.map(r => `${r.label} ${fmt(r.unit)}원×${r.qty}명=${fmt(r.amt)}원`).join(' / ')}];
     out.sum = fmt(sg.total || s);
     out.schGrid = {count:n, statedCount:sg.count, sum:s, total:sg.total, zero:sg.zero};
+  }
+
+  // 품목 단가 표가 있으면 그 표로 행을 다시 만듦(비고 칸이 다음 행 이름으로 밀리거나 규격 숫자를 식으로 읽는 것 방지)
+  const ipt = parseItemPriceTable(L);
+  if (ipt){
+    out.rows = ipt.rows.map(r => makeRow(r.name, [`${r.unit}원 × ${r.qty}`], money(r.amount), r.note, 1));
+    const s2 = ipt.rows.reduce((a, r) => a + money(r.amount), 0);
+    out.sum = ipt.total || fmt(s2);
+    if (docKind) out.rows.forEach(r => { if (r.type === 'goods') r.type = docKind; });
   }
 
   // 구매 기안: 품목 표, 비교견적 표, 구매업체
@@ -2146,6 +2231,56 @@ function composeInfo(T){
   return {items, bimok};
 }
 
+// 업체명 표기 불일치: 업체명을 맥락으로 모은다 — ① 주식회사·(주)·㈜가 붙은 이름 ② '업체명:·계약자:·낙찰업체:' 같은 이름표 뒤
+// ③ 계약·낙찰·선정·발주 줄의 따옴표 속 이름 ④ 업체명 열이 있는 표에서 금액 바로 앞 칸. 회사 표시((주) 등)와 띄어쓰기는 떼고 비교.
+// 계약·낙찰·선정·발주 맥락의 이름(기준)과 한 글자만 다른 이름이 있으면 오타 의심. 회사 표시만 다른 것은 같은 업체로 봄
+function vendorNameMismatch(text){
+  const MARK = /주식회사|유한회사|\(주\)|㈜|\(유\)|\(사\)|사단법인|재단법인/g;
+  const VEN = /(?:주식회사|유한회사|\(주\)|㈜)\s*([가-힣A-Za-z0-9&]{2,})|([가-힣A-Za-z0-9&]{2,})\s*(?:주식회사|유한회사|\(주\)|㈜)/g;
+  const KEY = /계약|낙찰|선정|발주|구매\s*업체|공급\s*업체|납품\s*업체/;
+  const LABEL = /(?:참가\s*)?업체\s*명|계약\s*(?:업체|상대자|자)|낙찰\s*(?:업체|자)|선정\s*업체|구매\s*업체|발주\s*(?:업체|처)|공급\s*업체|납품\s*업체|시공\s*(?:업체|사)/;
+  const STOP = /^(합\s*계|소\s*계|계|낙찰|발주|선정|미응찰|미참석|현장설명회\s*미참석|비고|결과|금액|투찰금액|견적금액|부가세|VAT|원|해당\s*없음|없음|-)$/;
+  const AMT = /^\d{1,3}(,\d{3})+\s*원?$/;
+  const coreOf = n => n.replace(MARK, '').replace(/[\s"“”'‘’「」]/g, '');
+  const names = new Map(), key = new Set();
+  const put = (raw, isKey) => {
+    raw = raw.replace(/\s+/g, ' ').trim();
+    const c = coreOf(raw);
+    if (c.length < 2 || c.length > 20 || /\d{3,}|원$|[:：]/.test(c) || STOP.test(c) || /^\[[A-Z]\]$/.test(c)) return;
+    if (!names.has(c) || MARK.test(raw)) names.set(c, raw);
+    MARK.lastIndex = 0;
+    if (isKey) key.add(c);
+  };
+  const L = text.split(/\n/).map(l => l.trim()).filter(Boolean);
+  let tableUntil = -1;
+  L.forEach((line, k) => {
+    const isKey = KEY.test(line);
+    for (const m of line.matchAll(VEN)) put(m[0], isKey);
+    const lm = line.match(new RegExp('(?:' + LABEL.source + ')\\s*[:：]\\s*["“]?([^,，"”(（]+)'));
+    if (lm) put(lm[1], true);
+    if (isKey) for (const q of line.matchAll(/["“]([^"”]{2,30})["”]/g)) if (!/\d/.test(q[1])) put(q[1], true);
+    // 업체명 열 표: 머리줄 다음부터 금액 바로 앞 칸을 업체명으로, 그 행에 낙찰·발주·선정이 있으면 기준 이름
+    if (/^(?:참가\s*)?업체\s*명$|^업체$|^계약자$|^견적\s*업체$|^구매처$|^판매처$/.test(line)) tableUntil = k + 200;
+    if (k <= tableUntil && !AMT.test(line) && AMT.test(L[k + 1] || '') && line.length <= 25 && !/^\d+$/.test(line)){
+      const rowKey = [L[k + 2], L[k + 3]].some(x => /^(낙찰|발주|선정|선정\s*업체)$/.test(x || ''));
+      put(line, rowKey);
+    }
+  });
+  const dist1 = (a, b) => {
+    if (a === b || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0; while (i < a.length && a[i] === b[i]) i++;
+    let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+    return a.length - i - j <= 1 && b.length - i - j <= 1;
+  };
+  const out = [], seen = new Set();
+  for (const k of key) for (const [o, full] of names){
+    if (o === k || Math.min(o.length, k.length) < 3 || !dist1(o, k)) continue;
+    const id = [o, k].sort().join('|'); if (seen.has(id)) continue; seen.add(id);
+    out.push([full, names.get(k)]);
+  }
+  return out;
+}
+
 function runChecks(f){
   const R_ = [];
   const add = (lv, item, msg, basis = '') => R_.push({lv, item, msg, basis});
@@ -2153,6 +2288,12 @@ function runChecks(f){
   const isReport = /결과\s*보고|결과를\s*(다음|아래)과\s*같이\s*보고|실적\s*보고/.test(f.text || '') && !/하고자\s*하오니/.test(f.text || '');
   const lvC = lv => isReport && (lv === 'err' || lv === 'warn') ? 'info' : lv;
   const msgC = (lv, m) => isReport && (lv === 'err' || lv === 'warn') ? '결과보고라 참고로 표시합니다. 시행 기안에서 계약 방법을 확인하세요: ' + m : m;
+  // 업체명 표기 불일치: 계약·낙찰·선정 줄의 업체명과 한 글자만 다른 업체명이 본문(개찰결과·견적 표 등)에 있으면 오타 의심
+  {
+    const vendorMismatch = vendorNameMismatch(f.text || '');
+    if (vendorMismatch.length) add('warn', '업체명 표기', vendorMismatch.map(([a, b]) => `'${a}'와(과) '${b}'`).join(', ')
+      + '로 업체명이 한 글자 다르게 적혀 있습니다. 같은 업체라면 사업자등록증·견적서의 표기로 맞추세요');
+  }
   // 계약·운영 기간이 사업기간을 넘어도 대금을 회계연도별로 나눠 지급하면 사업기간(회계연도) 기준을 지키는 것 (사용자 지시 2026-11-05)
   const fyPay = (f.text || '').split('\n').some(l => /회계\s*[연년]도/.test(l) && /지급|집행/.test(l) && /\d\s*회|분할|나누|나눠|연도별/.test(l));
   const FY_OK = '대금을 회계연도별로 나눠 지급한다고 적혀 있어 사업기간(회계연도) 기준에 맞습니다';
@@ -2360,7 +2501,7 @@ function runChecks(f){
     ho: (m => m && [1, 2, 3, 4, 12].includes(Number(m[1])) ? Number(m[1]) : 0)(T.match(/제\s*11\s*조\s*제?\s*1\s*항\s*제?\s*(\d{1,2})\s*호/)) ||
       (/설치\s*[·ㆍ‧]?\s*조립|직접\s*[^.\n]{0,20}정비/.test(T) ? 12 : /특허|실용\s*신안|디자인\s*등록/.test(T) ? 1
       : /생산자\s*또는\s*소지자|단일\s*(업체|공급)|유일한|독점/.test(T) ? 2 : /호환/.test(T) ? 3 : /특정인의\s*(기술|품질|경험|자격)|학술\s*연구/.test(T) ? 4 : 0),
-    bid: ((T.match(/(일반|제한|지명)\s*경쟁\s*입찰|협상에\s*의한\s*계약|적격\s*심사|입찰\s*(진행|예정|공고|을\s*통해|로\s*진행|방식|을\s*진행)|(전자\s*)?공개\s*입찰|전자\s*입찰/) || [''])[0]).replace(/\s+/g, '').replace(/^입찰.*/, '입찰')
+    bid: ((T.match(/(일반|제한|지명)?\s*경쟁\s*입찰|협상에\s*의한\s*계약|적격\s*심사|입찰\s*(진행|예정|공고|을\s*통해|로\s*진행|방식|을\s*진행)|(전자\s*)?공개\s*입찰|전자\s*입찰/) || [''])[0]).replace(/\s+/g, '').replace(/^입찰.*/, '입찰')
   };
 
   // 항목별 기준
@@ -2710,8 +2851,20 @@ function runChecks(f){
     }
   });
   if (oneBuy){
-    const tot = buyRows.reduce((t, r) => t + num(r.amount), 0);
-    procure(tot, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `물품 ${buyRows.length}종 합계(${won(tot)}) 계약`, msgC(p[0], p[1]), p[2]));
+    // 계약 방법이 섞인 경우('경쟁입찰(설치공사), 단가계약품 구매(컴퓨터)'): 단가계약 품목과 나머지를 나눠 판정 (사용자 지시 2026-12-07)
+    // 단가계약 품목 = 행 비고·내용에 '단가계약'이 있거나, 본문 '단가계약…(품목명)'의 괄호 속 이름이 행 이름에 들어 있는 것
+    const ucNames = [...T.matchAll(/단가\s*계약[^,\n(（]{0,10}[(（]([^)）]+)[)）]/g)].flatMap(m => m[1].split(/[,，·ㆍ]/)).map(x => x.trim()).filter(Boolean);
+    const isUC = r => /단가\s*계약/.test((r.content || '') + ' ' + (r.basis || '')) || ucNames.some(n => (r.content || '').includes(n));
+    const ucRows = sole.unitContract ? buyRows.filter(isUC) : [];
+    if (ucRows.length && ucRows.length < buyRows.length){
+      const ucTot = ucRows.reduce((t, r) => t + num(r.amount), 0);
+      const rest = buyRows.filter(r => !isUC(r)), restTot = rest.reduce((t, r) => t + num(r.amount), 0);
+      procure(ucTot, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `단가계약 품목(${ucRows.map(r => r.content).join(', ')}, ${won(ucTot)}) 계약`, msgC(p[0], p[1]), p[2]));
+      procure(restTot, 'goods', f.vat, {...sole, unitContract:false}).forEach(p => add(lvC(p[0]), `물품 ${rest.length}종 합계(${won(restTot)}, 단가계약 품목 제외) 계약`, msgC(p[0], p[1]), p[2]));
+    } else {
+      const tot = buyRows.reduce((t, r) => t + num(r.amount), 0);
+      procure(tot, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `물품 ${buyRows.length}종 합계(${won(tot)}) 계약`, msgC(p[0], p[1]), p[2]));
+    }
   }
 
   const ndp = rows.find(noDetailPlan);
