@@ -387,7 +387,7 @@ function maskText(text, opt){
   t = t.replace(/(국민|신한|우리|하나|농협|NH|기업|IBK|SC제일|씨티|카카오뱅크|카카오|토스뱅크|케이뱅크|우체국|새마을금고|수협|부산|대구|경남|광주|전북|제주)(은행)?\s*[:：]?\s*(\d[\d-]{7,}\d)/g,
     (m, b, e, n) => { found.push({type:'계좌번호', orig:m, repl:'[삭제]'}); return b + (e||'') + ' [계좌번호 삭제]'; });
   if (opt.phone){
-    t = t.replace(/\b(01[016789]|0\d{1,2})[-.\s]?(\d{3,4})[-.\s]?(\d{4})\b/g, (m, a, b, c) => { const r = a + '-****-' + c; found.push({type:'전화번호', orig:m, repl:r}); return r; });
+    t = t.replace(/\b(01[016789]|0[2-8]\d?)[-.\s]?(\d{3,4})[-.\s]?(\d{4})\b/g, (m, a, b, c) => { const r = a + '-****-' + c; found.push({type:'전화번호', orig:m, repl:r}); return r; });
   }
   if (opt.email){
     t = t.replace(/([A-Za-z0-9._%+-]{1,})@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, (m, u, d) => { const r = u.slice(0,2) + '***@' + d; found.push({type:'이메일', orig:m, repl:r}); return r; });
@@ -2212,6 +2212,8 @@ function cmpReadLabeled(L, k, hasArea){
       while (q + 1 < cells.length && cmpBestScore(cell + ' ' + cells[q + 1]) > cmpBestScore(cell)) cell += ' ' + cells[++q];
       mid.push(cell.replace(/\s+/g, ' '));
     }
+    // 과제 이름만 있고 칸이 모두 비면 앞 행과 모든 칸이 병합된 행 → 앞 행 값을 그대로 이어받음 (2026-12-08 '③ 제주 런케이션')
+    if (!cells.length && !area && !b && !mid.length && prev){ const r = {...prev, label}; out.push(r); prev = r; continue; }
     if (mid.length > 3 || (!mid.length && !b)) return [];
     const r = {label, area:area || (prev ? prev.area : ''), s:'', k:'', e:'', b:b || (prev ? prev.b : '')};
     const keys = ['s', 'k', 'e'].slice(3 - mid.length);
