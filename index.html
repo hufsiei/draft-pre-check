@@ -1203,7 +1203,8 @@ function readBudgetItems(L, i){
   // 2027학년도 '청구(예정)액' 열이 있으면 맨 끝 칸을 따로 받음 (2026-12-14, 343 기안)
   const hasPend = seg.some(l => /청구\s*\(\s*예정\s*\)/.test(l));
   const maxNums = (fourCol ? 4 : 5) + (hasPend ? 1 : 0);
-  const finish = c => { if (c && hasPend && c.nums.length === maxNums) c.pend = conv(c.nums.pop());
+  const finish = c => { if (c && !fourCol && c.nums.length === 1 && lines.length) c.nums = ['', '', '', c.nums[0], ''];   // 앞 행 뒤의 칸 하나짜리 사업 행(분할 납부 2027분)은 본건 청구액 칸으로 봄 (2026-12-14, 351 기안)
+    if (c && hasPend && c.nums.length === maxNums) c.pend = conv(c.nums.pop());
     if (c && fourCol && c.nums.length === 4){ const n = c.nums; c.nums = [n[0], n[1], fmt(money(n[0]) - money(n[1])), n[2], n[3]]; } return c && c.nums.length === 5; };
   for (let k = 0; k < seg.length; k++){
     const l = seg[k];
@@ -2670,6 +2671,7 @@ function runChecks(f){
   if (b.every(x => !isNaN(x))){
     const ok1 = b[0] - b[1] === b[2], ok2 = b[2] - b[3] === b[4];
     if (ok1 && ok2) add('ok', '예산 잔액', `${won(b[2])} − ${won(b[3])} = ${won(b[4])}`);
+    else if ((f.budgetLines || []).some(ln => ln.nums.includes(''))) add('info', '예산 잔액', `칸이 빈 예산 행(본건 청구액만 적힌 행, 예: 2027년도 분할 집행분)이 있어 합계 잔액은 계산하지 않았습니다. 칸이 모두 있는 행마다 청구 전 잔액 − 본건 청구액 = 청구 후 잔액인지 확인하세요`);   // 351 기안 (2026-12-14)
     else add('err', '예산 잔액', `잔액 계산이 맞지 않습니다. ${balanceDiff(b)}`);
     // 2027 청구(예정)액 열이 있으면 소요예산 = 본건 청구액(2026) + 청구(예정)액(2027) (2026-12-14)
     const pendN = f.budgetPend ? num(f.budgetPend) : 0;
