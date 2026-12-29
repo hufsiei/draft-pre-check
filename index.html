@@ -595,8 +595,19 @@ function pageTitleLike(l){
   const m = l.match(/^(\d{1,2}\.|\d{1,2}\)\.?|\(\d{1,2}\)|[가-하]\.|[가-하]\)|[-•·□■○●◦▶※<])\s*(.*)$/);
   return !!m && !/\d{1,3}(,\d{3})+|\d\s*원|[×*=]/.test(m[2]);
 }
+// 표 머리 칸에 자동 번호가 붙어 복사된 것('1. 구분', '2. 항목', '3. (사업코드)')에서 번호만 뗌. 바로 위·아래 줄도 머리 칸일 때만 (2026-12-29, 371)
+const HEAD_CELL = /^(\d{1,2}\.\s*)?\(?(연번|순번|번호|구분|항목|내용|내역|세부\s*내[역용]|산출\s*(근거|내역)|금액|비고|사업\s*내용|사업\s*코드|계정목|품명|규격|수량|단가|영역|혁신전략|핵심과제|실행과제|비목|현재\s*배정액|기청구액)\)?$/;
+function headNoClean(raw){
+  const idx = []; raw.forEach((l, k) => { if (l.trim()) idx.push(k); });
+  const T = idx.map(k => raw[k].trim()), out = raw.slice();
+  T.forEach((l, i) => {
+    if (/^\d{1,2}\.\s*\S/.test(l) && HEAD_CELL.test(l) && (HEAD_CELL.test(T[i - 1] || '') || HEAD_CELL.test(T[i + 1] || ''))) out[idx[i]] = l.replace(/^\d{1,2}\.\s*/, '');
+  });
+  return out;
+}
 function pageClean(text){
-  const raw = text.split(/\r?\n/);
+  const raw0 = text.split(/\r?\n/), raw = headNoClean(raw0);
+  if (raw.some((l, k) => l !== raw0[k])) text = raw.join('\n');
   const del = new Set();
   raw.forEach((l, k) => { if (PAGE_NO_RE.test(l.trim())) del.add(k); });
   const idx = []; raw.forEach((l, k) => { if (l.trim() && !del.has(k)) idx.push(k); });
@@ -643,6 +654,7 @@ function classify(s){
   if (/프로그램\s*(계약|위탁)|(운영|위탁|용역)\s*계약/.test(s)) return 'service';   // '프로그램 계약'은 교육 프로그램 위탁 용역 (사용자 지시 2026-12-01)
   if (/운영\s*지원(비|금)/.test(s)) return 'bundle';
   if (/상품권|기프티콘|모바일\s*쿠폰|쿠폰|유가증권|전자상품권/.test(s)) return 'voucher';
+  if (/실습\s*기관\s*지원(비|금)/.test(s)) return 'payment';   // 현장실습 기관에 주는 지원비: 물품·용역 계약이 아님 (2026-12-29, 294·373)
   if (/운영비|진행비|제반\s*경비/.test(s)) return 'bundle';
   if (/기념품|답례품|홍보물품|경품/.test(s)) return 'gift';
   if (SURVEY_REWARD.test(s)) return 'gift';   // 만족도조사 성실답변자·우수의견 제안자에게 주는 기프티콘·기념품 (사용자 실무 기준 2026-11-05)
@@ -699,7 +711,10 @@ const TAIL_AMT = /[가-힣A-Za-z)\]]\s+금?\s*(\d[\d,.]{2,})\s*원\s*$/;   // '�
 function fmt(n){ return n === '' || isNaN(n) ? '' : Number(n).toLocaleString('ko-KR'); }
 
 // 산출근거 문장에서 "단가 × 인원 × 횟수 = 금액" 식들을 찾음
+// 화면 해상도('1920×1080', '3840x2160')는 식이 아님 (2026-12-29, 372 빔프로젝터 규격)
+const RESOLUTION = /(?<![\d,.])(?:1024\s*[×xX*]\s*768|1280\s*[×xX*]\s*(?:720|800|1024)|1366\s*[×xX*]\s*768|1600\s*[×xX*]\s*(?:900|1200)|1920\s*[×xX*]\s*(?:1080|1200)|2560\s*[×xX*]\s*(?:1080|1440|1600)|3440\s*[×xX*]\s*1440|3840\s*[×xX*]\s*(?:1080|2160|2400)|4096\s*[×xX*]\s*2160|5120\s*[×xX*]\s*(?:1440|2880)|7680\s*[×xX*]\s*4320)(?![\d,]|\s*(?:원|명|개|대|=))/g;
 function parseExprs(s){
+  s = String(s).replace(RESOLUTION, m => ' '.repeat(m.length));
   // '5만원권*5명', '6천원권*35명' → '50000원*5명', '6000원*35명'
   s = String(s).replace(/(\d+(?:\.\d+)?)\s*만\s*원\s*권?/g, (m, n) => Math.round(Number(n) * 10000) + '원')
                .replace(/(\d+(?:\.\d+)?)\s*천\s*원\s*권?/g, (m, n) => Math.round(Number(n) * 1000) + '원');
@@ -766,11 +781,12 @@ function parseExprs(s){
 
 // 산출근거에서 식(×)에 속하지 않고 따로 적힌 'N원' 금액들 (식의 '= N원'은 제외)
 // 단가 식에 들지 않고 '= 금액원'으로만 적힌 금액들
-function eqAmounts(basis){
+function eqAmounts(basis, noWon){
   const s = String(basis).replace(/(\d+(?:\.\d+)?)\s*만\s*원\s*권?/g, (m, n) => Math.round(Number(n) * 10000) + '원')
                          .replace(/(\d+(?:\.\d+)?)\s*천\s*원\s*권?/g, (m, n) => Math.round(Number(n) * 1000) + '원');
   const spans = parseExprs(s).map(e => [e.at, e.end]);
-  return [...s.matchAll(/=\s*(\d[\d,]{2,})\s*원/g)].filter(m => !spans.some(([a, b]) => m.index >= a && m.index < b)).map(m => num(m[1]));
+  // '= 1,346,220'처럼 '원'을 빠뜨린 금액도(쉼표 숫자가 줄이나 항목 끝일 때만, 2026-12-29 371)
+  return [...s.matchAll(noWon ? /=\s*(\d[\d,]{2,}(?=\s*원)|\d{1,3}(?:,\d{3})+(?=\s*(?:$|\n|[-·•]\s)))/g : /=\s*(\d[\d,]{2,})\s*원/g)].filter(m => !spans.some(([a, b]) => m.index >= a && m.index < b)).map(m => num(m[1]));
 }
 function looseAmounts(basis){
   const s = String(basis).replace(/(\d+(?:\.\d+)?)\s*만\s*원\s*권?/g, (m, n) => Math.round(Number(n) * 10000) + '원')
@@ -801,9 +817,15 @@ function parseItemPriceTable(L){
     const H = head.slice(0, end);
     if (!H.some(x => /^(품명|품목|항목|내용|장비명)/.test(x)) || !H.some(x => /^수량/.test(x)) || !H.some(x => /^단가/.test(x)) || !H.some(x => /금액|가격|합계/.test(x))) continue;
     const rows = []; let j = h + end, n = 1, total = '';
+    const idCol = H.some(x => /식별번호/.test(x));   // '조달청 물품식별번호'(8자리)는 금액이 아님 (2026-12-29, 376)
     while (j < L.length && L[j] === String(n)){
       const cells = []; j++;
-      while (j < L.length && L[j] !== String(n + 1) && !jump(j, n, cells) && !/^(합\s*계|총\s*계|계|소\s*계)$/.test(L[j]) && cells.length < 20) cells.push(L[j++]);
+      // 수량이 다음 순번과 같은 행(1번 행의 수량 2): 뒤 두 칸이 단가·금액이면 순번이 아니라 수량 (2026-12-29, 377)
+      const qtyHere = q => cells.length > 0 && !full(cells) && isAmt(L[q + 1] || '') && isAmt(L[q + 2] || '') && +L[q] * money(L[q + 1]) === money(L[q + 2]);
+      while (j < L.length && (L[j] !== String(n + 1) || qtyHere(j)) && !jump(j, n, cells) && !/^(합\s*계|총\s*계|계|소\s*계)$/.test(L[j]) && cells.length < 20){
+        const c = L[j++]; if (idCol && /^\d{8}$/.test(c)) continue;
+        cells.push(c.replace(/^(\d[\d,]*)\s*원$/, '$1'));   // '440,000원'·'125000원'
+      }
       let p = -1;
       for (let q = 1; q + 2 < cells.length + 1 && q + 2 <= cells.length - 1 + 1; q++){
         const [a, b, c] = [cells[q], cells[q + 1], cells[q + 2]];
@@ -816,7 +838,15 @@ function parseItemPriceTable(L){
       n = /^\d{1,3}$/.test(L[j] || '') && jump(j, n, cells) ? +L[j] : n + 1;
     }
     if (rows.length < 2) continue;
-    if (/^(합\s*계|총\s*계|계)$/.test(L[j] || '') && isAmt(L[j + 1] || '')) total = L[j + 1];
+    // '소계 | 조달청 수수료 | 금액 | (비고) | 합계 | 금액': 소계 뒤의 수수료 줄도 한 행으로 (2026-12-29, 376)
+    if (/^소\s*계$/.test(L[j] || '') && isAmt(L[j + 1] || '')){
+      const e = L.findIndex((x, q) => q > j + 1 && q <= j + 8 && /^(합\s*계|총\s*계)$/.test(x));
+      if (e > 0 && /수수료/.test(L[j + 2] || '') && isAmt((L[j + 3] || '').replace(/\s*원$/, ''))){
+        rows.push({name:L[j + 2], qty:'', unit:'', amount:L[j + 3].replace(/\s*원$/, ''), note:L.slice(j + 4, e).join(' ')});
+        j = e;
+      }
+    }
+    if (/^(합\s*계|총\s*계|계)$/.test(L[j] || '') && isAmt((L[j + 1] || '').replace(/\s*원$/, ''))) total = L[j + 1].replace(/\s*원$/, '');
     return {rows, total};
   }
   return null;
@@ -847,6 +877,72 @@ function numberGaps(text){
       out.push({prev:n, next:+L[k], name:L[k + 1]}); n = +L[k]; at = k;
     }
     h = at;
+  }
+  return out;
+}
+
+// 계약·구독 기간이 사업연도(3월~다음 해 2월) 하나를 넘는 곳 찾기 → [원문] (사용자 지시 2026-12-29, 370 유지보수 3년 계약)
+// '계약기간: 2027. 1. 1. ~ 12. 31.'처럼 같은 줄에 있거나, 표 머리 칸 '계약기간' 아래 칸에 있는 기간. 날짜 없이 '3년'·'24개월'만 적은 것도 봄
+function overYearSpans(text){
+  const L = String(text || '').split(/\r?\n|\t/).map(x => x.trim()).filter(Boolean), out = [];
+  const LB = /(계약|유지\s*보수|유지\s*관리|구독|용역|임차|임대|이용|라이선스|라이센스|서비스|과업)\s*기간/;
+  const D = "(?:(\\d{4}|['’‘]\\d{2})\\s*[.년/-]\\s*)";
+  const MD = '(\\d{1,2})\\s*(?:[./-]\\s*\\d{1,2}(?!\\d)|월(?:\\s*\\d{1,2}\\s*일)?|\\.)?\\s*\\.?\\s*(?:\\([^()]{1,4}\\))?';
+  const RG = new RegExp(D + MD + '\\s*(?:부터)?\\s*[~∼～〜–-]\\s*' + D + '?' + MD);
+  const yr = y => /^\d{4}$/.test(y) ? +y : 2000 + +y.slice(1), fy = (y, m) => m >= 3 ? y : y - 1;
+  L.forEach((l, i) => {
+    const lb = l.match(LB); if (!lb || /기존|종전|이전|전년|당초|임용|만료/.test(l.slice(0, lb.index + lb[0].length + 6))) return;
+    const rest = l.slice(lb.index + lb[0].length).replace(/^\s*\([^)]*\)\s*$/, '').replace(/^\s*[:：]\s*/, '').trim();
+    const head = !rest, src = head ? L.slice(i + 1, i + 15).join(' ') : rest;
+    const m = src.match(RG);
+    if (m){
+      const y1 = yr(m[1]), m1 = +m[2], m2 = +m[4], y2 = m[3] ? yr(m[3]) : y1;
+      if (m1 >= 1 && m1 <= 12 && m2 >= 1 && m2 <= 12 && fy(y2, m2) > fy(y1, m1)) out.push(m[0].trim());
+    } else if (!head){
+      const n = rest.match(/(?:^|(?:계약|체결|착수|개시|시작)?\s*일로?부터\s*|총\s*|약\s*)(\d{1,3})\s*(년|개월)(?!\s*\d|도)/);
+      if (n && (n[2] === '년' ? +n[1] > 1 : +n[1] > 12)) out.push(n[0].trim());
+    }
+  });
+  return [...new Set(out)];
+}
+
+// 입찰 기안의 품명·규격에 적힌 특정 상표·모델 → [이름] (사용자 지시 2026-12-29, 375 퍼시스 의자)
+const BRAND_RE = /퍼시스|시디즈|한샘|리바트|코아스|에넥스|이케아|삼성전자|LG전자|엘지전자|EPSON|엡손|보성전자|Panasonic|파나소닉|소니|SONY|캐논|Canon|레노버|Lenovo|DELL|HPE?(?=\s*[A-Z\d(])|Apple|애플|맥북|아이패드|iPad|MacBook|시스코|Cisco|Logitech|로지텍|Shimadzu|Agilent/gi;
+function brandNames(text){
+  const L = String(text || '').split(/\r?\n|\t/).map(x => x.trim()).filter(Boolean), out = [];
+  if (/동등\s*(?:한\s*)?(?:사양|품질|규격|성능|제품|수준)?\s*(?:의\s*제품\s*)?이상|동급\s*(?:이상|제품)|이와\s*동등/.test(text)) return [];
+  const s = L.findIndex(l => /^(?:[가-하\d]{1,2}[.)]\s*)?(?:품\s*명|품\s*목|구매\s*물품|물품명|장비명)/.test(l)); if (s < 0) return [];
+  let e = L.findIndex((l, k) => k > s && /사업비\s*구성|예산\s*항목|^붙\s*임/.test(l)); if (e < 0) e = L.length;
+  const S = L.slice(s, e), mh = S.findIndex(l => /^기준\s*모델$/.test(l));
+  S.forEach((l, k) => {
+    (l.match(BRAND_RE) || []).forEach(b => out.push(b));
+    (l.match(/(?<![A-Za-z\d-])(?!KS|ISO|IEC|IEEE|USB|HDMI|DDR|RTX|GTX|WIFI|R\d|A0)[A-Z]{2,}-?\d{3,}[A-Z\d-]*/g) || []).forEach(m => out.push(m));
+    if (mh >= 0 && k > mh && k <= mh + 8 && /^[A-Za-z][A-Za-z .&-]+\s[A-Z]{0,4}-?\d{3,}[A-Za-z\d-]*$/.test(l)) out.push(l);
+  });
+  return [...new Set(out)];
+}
+
+// 붙임 번호가 빠진 곳(1, 2, 4) → [{prev, next, name}] (사용자 지시 2026-12-29, 370)
+function attachGaps(text){
+  const L = String(text || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean), B = /^붙\s*임/;
+  let i = -1; for (let k = L.length - 1; k >= 0; k--) if (B.test(L[k])){ i = k; break; }
+  if (i < 0) return [];
+  // '붙임 1. … / 붙임 2. …'처럼 줄마다 '붙임'을 적은 문서는 첫 줄부터
+  for (let k = i - 1; k >= 0 && i - k <= 3; k--) if (/^붙\s*임\s*[:：.]?\s*\d{1,2}\s*[.)]/.test(L[k])) i = k;
+  let t = L.slice(i).map(x => x.replace(/^붙\s*임\s*[:：.]?\s*/, '').replace(/^[:：]\s*(?=\d{1,2}\s*[.)])/, '')).join('\n');
+  const end = t.search(/(^|[\s.])끝\s*\.?\s*$/m); if (end >= 0) t = t.slice(0, end + 1);
+  t = t.replace(/\([^()\n]*\)/g, '');
+  // 줄 앞이나 '1부. ' 뒤의 번호. '1. 2026학년도 …'처럼 문서명이 숫자로 시작해도 번호로 보되 '2026. 5. 7.' 같은 날짜 조각은 제외
+  t = t.replace(/([부매권식건개종]\s?\.)[ \t]*(?=\d{1,2}\s*[.)])/g, '$1\n');
+  const it = [...t.matchAll(/^\s*(\d{1,2})\s*([.)])(?!\d)(?!\s*\d{1,2}\s*\.)\s*([^\n]+)/gm)];
+  const out = []; let p = 0;
+  for (const m of it){
+    if (m[2] !== it[0][2]) continue;
+    const n = +m[1];
+    if (n <= p) break;
+    if (n > p + 3) break;
+    if (n > p + 1) out.push({prev:p, next:n, name:m[3].replace(/\s*(각\s*)?\d+\s*부.*$/, '').trim().slice(0, 30)});
+    p = n;
   }
   return out;
 }
@@ -912,7 +1008,31 @@ function parseSupplyTaxTable(L){
   return null;
 }
 
+// '연번 | 재원 분류 | 항목 | 금액(원) | 산출 근거' 표: 재원 칸이 여러 행에 병합되고 금액이 산출 근거보다 앞에 옴 (2026-12-29, 294·373 현장실습)
+function parseFundTable(L){
+  const ns = x => String(x || '').replace(/\s+/g, ''), A = x => /^\d{1,3}(,\d{3})+원?$/.test(ns(x)), TOT = x => /^(합계|총계|계|신청금액합계)$/.test(ns(x));
+  for (let h = 0; h < L.length; h++){
+    if (!/^(순번|번호|연번|No\.?)$/i.test(ns(L[h]))) continue;
+    const H = L.slice(h, h + 6).map(ns);
+    if (!/^재원(분류|구분)?$/.test(H[1]) || !/^(항목|내용|내역)$/.test(H[2]) || !/^금액(\(.*\))?$/.test(H[3]) || !/^산출(근거|내역)$/.test(H[4]) || H[5] !== '1') continue;
+    const rows = []; let j = h + 5, n = 1, fund = '';
+    while (L[j] === String(n)){
+      const c = []; j++;
+      while (j < L.length && L[j] !== String(n + 1) && !TOT(L[j]) && c.length < 12) c.push(L[j++]);
+      const p = c.findIndex(A);
+      if (p < 1 || p > 2) return null;
+      if (p === 2) fund = c[0];
+      rows.push({fund, name:c[p - 1].replace(/\*+$/, '').trim(), amount:money(ns(c[p])), basis:c.slice(p + 1)});
+      n++;
+    }
+    if (rows.length < 2 || !TOT(L[j]) || !A(L[j + 1])) continue;
+    return {rows, total:money(ns(L[j + 1]))};
+  }
+  return null;
+}
+
 function makeRow(content, basisCells, amount, note, mult){
+  if (/^(합|총|소)?\s*계$/.test(String(note || '').trim())) note = '';   // 빈 비고 칸 다음의 '합 계'를 비고로 읽지 않음 (2026-12-29, 375)
   content = String(content).replace(/^[가-하]\.\s*/, '');   // '가. 건축(인테리어)' → '건축(인테리어)'
   let basis = basisCells.filter(Boolean).join(' ');
   // 산출근거 칸이 비고 항목명에 식이 들어 있으면('CTI 만족도 조사 기프티콘 5,170원*9개 | 46,530원') 그 식을 산출근거로
@@ -967,7 +1087,13 @@ function makeRow(content, basisCells, amount, note, mult){
     if (cm) row.qty = cm[1];
   }
   // 유가증권: '○명을 선정(추첨)하여'가 여러 번이면 합계를 인원수로
-  if (type === 'voucher' && !row.qty){
+  // 상품권 줄에는 수량이 없고 다른 줄(책자 '× 6권')에만 식이 있으면 그 수량을 지급 인원으로 보지 않음 (2026-12-29, 371)
+  const vNoQty = type === 'voucher' && basisCells.length >= 2 && (() => {
+    const V = /상품권|기프티콘|쿠폰|유가증권/, vc = basisCells.filter(c => V.test(c)), oc = basisCells.filter(c => !V.test(c) && parseExprs(c).length);
+    return vc.length > 0 && oc.length > 0 && !vc.some(c => parseExprs(c).length || /\d\s*(명|개|매|장)/.test(c));
+  })();
+  if (vNoQty){ row.unit = ''; row.qty = ''; }
+  else if (type === 'voucher' && !row.qty){
     const sel = [...basis.matchAll(/(\d[\d,]*)\s*명을?\s*(선정|추첨|선발)/g)].reduce((s, m) => s + num(m[1]), 0);
     if (sel) row.qty = String(sel);
     else if (ex.length >= 2){
@@ -1694,7 +1820,7 @@ function extract(masked){
   const DATE_RE = /(\d{4})\s*[.\-년]\s*(\d{1,2})\s*[.\-월]\s*(\d{1,2})/;
   // 날짜 줄 이름표는 띄어쓰기를 무시하고 비교('일  시', '일 자'): '2026. 11. 23.'과 '2026년 11월 23일' 모두
   const DL_KEY = /일시|일자|행사일|개최일|운영기간|사업기간|조사(시기|기간)|접수기간|모집기간|신청기간|프로그램운영[:：]|교육기간|수업기간|운영일정/;
-  const DL_EVENT = /일시|행사일|개최일|운영(기간|일정)|프로그램운영[:：]|교육기간|수업기간|^\d{1,2}[.)]기간[:：]|^[가-하\d]{1,2}[.)](?:사전)?(?:교육|행사|워크숍|간담회|설명회|오리엔테이션)[:：]/;   // '2. 기간: 2027. 1. 18.(월) ~ 1. 20.(수)' — 항목 번호로 시작하는 줄만(지원금 '집행 기간:' 제외) (2026-12-14 346)
+  const DL_EVENT = /일시|행사일|개최일|실습(?:진행)?기간[:：]|운영(기간|일정)|프로그램운영[:：]|교육기간|수업기간|^\d{1,2}[.)]기간[:：]|^[가-하\d]{1,2}[.)](?:사전)?(?:교육|행사|워크숍|간담회|설명회|오리엔테이션)[:：]/;   // '2. 기간: 2027. 1. 18.(월) ~ 1. 20.(수)' — 항목 번호로 시작하는 줄만(지원금 '집행 기간:' 제외) (2026-12-14 346)
   const nos = l => l.replace(/\s+/g, '');
   // 표에서 '일시'·'일정' 칸 제목 다음 줄(4줄 안)에 날짜가 오는 경우
   const nextDate = re => { for (let i = 0; i < L.length; i++){ const k = nos(L[i]);
@@ -1778,7 +1904,7 @@ function extract(masked){
   // 품목 단가 표가 있으면 그 표로 행을 다시 만듦(비고 칸이 다음 행 이름으로 밀리거나 규격 숫자를 식으로 읽는 것 방지)
   const ipt = parseItemPriceTable(L);
   if (ipt){
-    out.rows = ipt.rows.map(r => makeRow(r.name, [`${r.unit}원 × ${r.qty}`], money(r.amount), r.note, 1));
+    out.rows = ipt.rows.map(r => makeRow(r.name, r.unit ? [`${r.unit}원 × ${r.qty}`] : [], money(r.amount), r.note, 1));
     const s2 = ipt.rows.reduce((a, r) => a + money(r.amount), 0);
     out.sum = ipt.total || fmt(s2);
     if (docKind) out.rows.forEach(r => { if (r.type === 'goods') r.type = docKind; });
@@ -1797,6 +1923,17 @@ function extract(masked){
     out.rows = stt.rows.map(r => makeRow(r.name, [`공급금액 ${fmt(r.sup)}원 + 세액 ${fmt(r.tax)}원`], r.sup + r.tax, [r.qty && `수량 ${r.qty}`, r.note].filter(Boolean).join(', '), 1));
     out.sum = stt.total || fmt(stt.rows.reduce((a, r) => a + r.sup + r.tax, 0));
     out.supplyTax = stt.rows.map(r => [r.name, r.sup, r.tax]);
+  }
+
+  const fdt = !ipt && !spt && !stt && parseFundTable(L);
+  if (fdt){
+    out.rows = fdt.rows.map(r => {
+      const x = makeRow(r.name, [`재원: ${r.fund}`, ...r.basis], r.amount, '', 1);
+      // 기관 지원비·예비비·운영 경비는 물품·용역 계약이 아님
+      if (/예비비|운영\s*경비/.test(r.name)) x.type = 'bundle'; else if (x.type === 'goods' && /지원(비|금)$/.test(r.name)) x.type = 'payment';
+      return x;
+    });
+    out.sum = fmt(fdt.total); out.fundTotal = fdt.total;
   }
 
   // 구매 기안: 품목 표, 비교견적 표, 구매업체
@@ -1905,8 +2042,10 @@ function extract(masked){
       if (!out.sum) out.sum = fmt(dt.reduce((a, t) => a + (t.total || t.rows.reduce((b, r) => b + r.amount, 0)), 0));
     }
   }
-  // 소요예산·구매금액 줄이 없는 구매·입찰 기안(품목 표 + 예산항목 표만): 본건 청구액(신청금액 합계)을 총액으로 (2026-11-23)
-  if (!out.total && !out.rows.length && (out.items.length || /입찰|구매|구입|기자재/.test(out.name || ''))){
+  // 소요예산·구매금액 줄이 없는 구매·입찰·공사 기안(품목 표 + 예산항목 표만): 본건 청구액(신청금액 합계)을 총액으로 (2026-11-23, 공사는 2026-12-29 374)
+  if (!out.total && !out.rows.length && (out.items.length || /입찰|구매|구입|기자재/.test(out.name || '')
+      || (/공사(?!비|\s*현장)/.test(out.name || '') && !/수의\s*계약/.test(all))))   // 입찰·수의계약이 섞인 공사(274)는 한 건으로 묶지 않음
+ {
     const pre = parseBudgetItems(L), rq = pre.reqTotal || pre.sum[3];
     if (rq && money(rq) > 0){ out.total = rq; out.totalFromReq = true; }
   }
@@ -2039,11 +2178,13 @@ function parseScholarshipGrid(L){
   return rows.length >= 2 ? {rows, total, count, zero} : null;
 }
 
+// '관련근거 및 견적서 각 1부'처럼 '및' 앞이 문서 이름일 때만 나눔('PC실습실 및 강의실 책상 및 의자 배치도 각 1부'는 한 건, 2026-12-29 376)
+const ATT_AND = /(서|서류|안|안문|표|자료|근거|공문|문|명단|증|양식|서식|도면|배치도|보고|사진|계획|목록|리스트|내역|현황|대장|사본|규격|통장|증빙|포스터|홍보물|규정|지침|매뉴얼|일정|결과|교재)(\s*⦅[^⦆]*⦆)?\s및\s(?![^⦅]*⦆)/;
 function parseAttachments(L){
   let i = -1;
   for (let k = L.length - 1; k >= 0; k--) if (/^붙\s*임/.test(L[k])){ i = k; break; }   // 맨 아래 '붙임'부터
   if (i < 0) return [];
-  let txt = L.slice(i).join('\n');
+  let txt = L.slice(i).map((x, k) => k ? x.replace(/^\s*[:：]\s*(?=\d{1,2}\s*[.)])/, '') : x).join('\n');   // ': 2. 제품 규격서'처럼 번호 앞에 쌍점이 붙은 줄(372)
   const end = txt.search(/(^|[\s.])끝\s*\.?\s*$/m);
   if (end >= 0) txt = txt.slice(0, end + 1);
   txt = txt.replace(/^붙\s*임\s*[:：]?\s*/, '').replace(/\s*끝\s*\.?\s*$/, '')
@@ -2061,8 +2202,10 @@ function parseAttachments(L){
     ? txt.split(/(?:^|(?<=[\s.]))\d{1,2}\s*\.(?!\d)\s*|(?:^|(?<=\s))\d{1,2}\s*\)\s*/)
     : txt.split(/\n|,\s*|，/);
   // '관련근거 및 견적서 각 1부'처럼 '각 N부'가 붙은 항목은 '및'으로 나눔
-  items = items.flatMap(s => /각\s*\d+\s*부/.test(s) && /\s및\s/.test(s)
-    ? s.replace(/\s*각\s*\d+\s*부.*$/, '').split(/\s+및\s+/) : [s]);
+  // 괄호 안의 '및'('관련자료(입찰계획서, 제품사양서 및 붙임서식) 각 1부')은 나누지 않음 (2026-12-29, 375)
+  items = items.flatMap(s => /각\s*\d+\s*부/.test(s) && ATT_AND.test(s)
+    ? s.replace(/\s*각\s*\d+\s*부.*$/, '').split(/\s+및\s+(?![^⦅]*⦆)/) : [s]);
+
   return items
     .map(s => s.replace(/․/g, '.').replace(/‚/g, ',').replace(/⦅/g, '(').replace(/⦆/g, ')'))
     .map(s => s.replace(/\s+/g, ' ').trim()
@@ -2085,6 +2228,10 @@ function procure(amount, kind, vat, sole){
     return res;
   }
   // 조달청 나라장터 종합쇼핑몰(다수공급자계약 MAS) 구매: 조달청이 계약한 물품을 사는 조달 방식 (삼일 14쪽)
+  if (sole && sole.mas === 'nara' && kind === 'goods'){
+    res.push(['info', '나라장터를 통해 제품을 구입한다고 적혀 있습니다. 조달청이 계약한 종합쇼핑몰 물품(다수공급자계약 등)이면 학교 자체 입찰·견적 절차 대상이 아닙니다. 종합쇼핑몰 구매인지 기안문에 분명히 적으세요', '대학재정지원사업 삼일회계법인 자료 14쪽']);
+    return res;
+  }
   if (sole && sole.mas && kind === 'goods'){
     res.push(['ok', '조달청 나라장터 종합쇼핑몰(다수공급자계약, MAS)로 구매한다고 적혀 있습니다. 조달청이 계약한 물품을 사는 조달 방식이라 학교 자체 입찰·견적 절차 대상이 아닙니다', '대학재정지원사업 삼일회계법인 자료 14쪽']);
     return res;
@@ -2593,6 +2740,11 @@ function cmpReadWrapped(L, k, hasArea){
   return {row:{area, s:S, k:K, e:E, b:b.replace(/\s+/g, ' ')}, next:p};
 }
 // 기안문 예산항목의 사업내용을 목록에서 찾기 (같은 이름이 여럿이면 사업코드 → 부서명 순으로 좁힘)
+function editDist(a, b){
+  let p = Array.from({length:b.length + 1}, (_, j) => j);
+  for (let i = 1; i <= a.length; i++){ const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = q; }
+  return p[b.length];
+}
 function findComposeBudget(L, T){
   const byName = new Map();
   COMPOSE_ROWS.forEach(r => { const n = cmpNorm(r[1]).replace(/^혁신/, ''); if (!byName.has(n)) byName.set(n, []); byName.get(n).push(r); });
@@ -2661,6 +2813,11 @@ function composeInfo(T){
   const bset = [...new Set(known.map(x => x.row[4]))];
   const bimok = bset.length === 1 ? COMPOSE_BIMOK_KEY[bset[0]] : '';
   found.filter(x => !x.row).forEach(x => items.push(['info', '사업비 구성(부서 구분)', `'${x.name}'은 여러 부서(${x.depts.join(', ')})에 있고 부서마다 사업비 구성이 달라 어느 부서 예산인지 구분하지 못했습니다. 해당 부서의 사업비 구성 항목을 직접 확인하세요`, B]));
+  // 예산 사업명이 목록과 한두 글자만 다름: 오타 확인 (사용자 지시 2026-12-29, 374 '제승기' ↔ '제습기')
+  known.forEach(x => {
+    const a = cmpNorm(x.name).replace(/^혁신/, ''), b = cmpNorm(x.row[1].replace('유리천청', '유리천창').replace('Scoupus', 'Scopus')).replace(/^혁신/, ''), d = editDist(a, b);   // 목록(엑셀) 쪽 오타 2건은 바로잡아 비교
+    if (d > 0 && d <= 2 && Math.min(a.length, b.length) >= 6) items.push(['warn', '예산 사업명', `예산 사업명이 2026 사업비 목록과 조금 다릅니다: '${x.name}' → 목록 '${x.row[1]}'${cmpDiffNote(x.name, x.row[1])}. 오타인지 확인하세요`, B]);
+  });
   if (!written.length){
     if (known.length) items.push(['warn', '사업비 구성 항목', `사업비 구성 해당 항목 표(영역·혁신전략·핵심과제·실행과제·비목)를 찾지 못했습니다. 예산항목 기준으로는 다음과 같습니다 ▸ ${known.map(x => `${x.name}: ${cmpFull(x.row)}`).join(' ▸ ')}`, B]);
     return {items, bimok};
@@ -2923,7 +3080,8 @@ function runChecks(f){
       // 식 밖에 따로 적힌 금액('- 특강비 200,000원', '기타 운영비 510,000원')과 '왕복'(× 2)도 셈에 넣어 봄
       const extra = looseAmounts(r.basis || '').reduce((s, v) => s + v, 0);
       // '현수막 제작 = 836,000원', '에어팟 × 1개 = 199,000원'처럼 단가 식 없이 '= 금액'만 적은 줄도 합에 넣음 (2026-12-21, 356)
-      const eqOnly = eqAmounts(r.basis || ''), eqSum = eqOnly.reduce((s, v) => s + v, 0);
+      // '원'이 빠진 금액은 넣었을 때 합이 금액과 맞을 때만 씀
+      const eqLoose = eqAmounts(r.basis || '', true), eqOnly = total + eqLoose.reduce((s, v) => s + v, 0) === a ? eqLoose : eqAmounts(r.basis || ''), eqSum = eqOnly.reduce((s, v) => s + v, 0);
       if (eqOnly.length && !isNaN(a) && total !== a && total + extra !== a){
         const all = total + eqSum, n = ex.length + eqOnly.length;
         if (all === a || all + extra === a) add('ok', `${r.content} 산출`, `세부내역 ${n}개 금액의 합 ${won(a)} = 금액`);
@@ -2997,16 +3155,18 @@ function runChecks(f){
     cite: ((T.match(/구매\s*규정\s*제\s*11\s*조[^,\n]*/) || [''])[0]).trim(),
     law: ((T.match(/국가계약법\s*시행령\s*제\s*26\s*조[^,\n]*/) || [''])[0]).trim(),
     nara: /나라장터|전자\s*조달/.test(T),
-    unitContract: /단가\s*계약/.test(T),
+    unitContract: /단가\s*계약/.test(T.replace(/제\s*3\s*자(를\s*위한)?\s*단가\s*계약/g, '')),   // 조달청 '제3자 단가계약'은 교내 단가계약이 아님 (2026-12-29, 376)
     // 조달청 나라장터 종합쇼핑몰(다수공급자계약 MAS) 구매 = 조달 방식(삼일 14쪽), 학교 자체 입찰 대상 아님 (2026-12-22, 358)
-    mas: /다수\s*공급자\s*계약|\(MAS\)|\bMAS\b|종합\s*쇼핑몰/.test(T),
+    mas: /다수\s*공급자\s*계약|\(MAS\)|\bMAS\b|종합\s*쇼핑몰/.test(T) ? 'mas'
+      // '나라장터를 통한 제품 구입'(입찰이라는 말이 없을 때): 조달 구매로 보되 쇼핑몰인지 확인 안내 (2026-12-29, 378)
+      : !/입찰/.test(T) && /나라장터\s*(?:쇼핑몰)?\s*(?:을|를|에서)?\s*(?:통한|통해|통하여|이용한|이용하여)?\s*(?:제품|물품)?\s*(?:을|를)?\s*(?:구입|구매)/.test(T) ? 'nara' : '',
     splitNote: /별도\s*(로\s*)?집행|자체적으로\s*별도|별건으로/.test(T),   // 나머지 경비를 별도 집행한다는 설명
     // 기안문의 수의계약 사유가 구매규정 제11조제1항 몇 호에 해당하는지(1인 견적 가능 사유: 제9조제1항제1호)
     // 본문에 '제11조제1항제3호'처럼 호를 직접 적었으면 그 호를 따름(붙임 '독점대리점계약서'로 2호 오인 방지, 2026-12-01)
     ho: (m => m && [1, 2, 3, 4, 12].includes(Number(m[1])) ? Number(m[1]) : 0)(T.match(/제\s*11\s*조\s*제?\s*1\s*항\s*제?\s*(\d{1,2})\s*호/)) ||
       (/설치\s*[·ㆍ‧]?\s*조립|직접\s*[^.\n]{0,20}정비/.test(T) ? 12 : /특허|실용\s*신안|디자인\s*등록/.test(T) ? 1
       : /생산자\s*또는\s*소지자|단일\s*(업체|공급)|유일한|독점/.test(T) ? 2 : /호환/.test(T) ? 3 : /특정인의\s*(기술|품질|경험|자격)|학술\s*연구/.test(T) ? 4 : 0),
-    bid: ((T.match(/(일반|제한|지명)?\s*경쟁\s*입찰|협상에\s*의한\s*계약|적격\s*심사|입찰\s*(진행|예정|공고|을\s*통해|로\s*진행|방식|을\s*진행)|(전자\s*)?공개\s*입찰|전자\s*입찰/) || [''])[0]).replace(/\s+/g, '').replace(/^입찰.*/, '입찰')
+    bid: ((T.match(/(일반|제한|지명)?\s*경쟁\s*입찰|협상에\s*의한\s*계약|적격\s*심사|입찰\s*(진행|예정|공고|(?:을\s*)?의뢰(?=하|할|해)|을\s*통해|로\s*진행|방식|을\s*진행)|(전자\s*)?공개\s*입찰|전자\s*입찰/) || [''])[0]).replace(/\s+/g, '').replace(/^입찰.*/, '입찰')
   };
 
   // 항목별 기준
@@ -3019,6 +3179,9 @@ function runChecks(f){
   // 품목 합계가 소요예산과 같을 때만(증감 표 등을 잘못 읽은 행을 더하지 않게)
   const oneBuy = buyRows.length > 1 && rows.every(r => r.type === 'goods') && /구입|구매|설치|교체|도입/.test(f.text || '')
     && buyRows.every(r => num(r.amount) > 0) && buyRows.reduce((t, r) => t + num(r.amount), 0) === total;
+  // 조달 구매 물품이 여러 행이면 한 번에 안내(공사비·폐기비·수수료 행은 따로) (2026-12-29, 378)
+  const NOT_MAS = /공사|폐기|철거|수수료/;
+  const masAll = sole.mas && !oneBuy ? buyRows.filter(r => !NOT_MAS.test(r.content)) : [], masRows = masAll.length > 1 ? masAll : [];
   // 부서 자체 지급 기준(강사비·상담·지도비 등)에 따른 금액: '인건비 지급기준 참고'처럼 적혀 있어도 채용·근로계약이나
   // 특강료 유형 판정이 아니라 지급 기준의 적절성만 확인하게 함 (사용자 지시 2026-11-16)
   const STD_ATT = (f.attach || []).find(x => /지급\s*기준/.test(x));
@@ -3163,7 +3326,7 @@ function runChecks(f){
         if ((f.vat ? a : a * 1.1) > 1.1e7) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
       }
     }
-    if (r.type === 'goods' && !isNaN(a) && !oneBuy && !onlineSvc(r) && !/활동\s*지원/.test(r.content) && !(progDoc && (f.vat ? a : a * 1.1) <= 1.1e7)) procure(a, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
+    if (r.type === 'goods' && !isNaN(a) && !oneBuy && !masRows.includes(r) && !/조달\s*(?:청\s*)?수수료/.test(r.content) && !onlineSvc(r) && !/활동\s*지원/.test(r.content) && !(progDoc && (f.vat ? a : a * 1.1) <= 1.1e7)) procure(a, 'goods', f.vat, sole.mas && NOT_MAS.test(r.content) ? {...sole, mas:''} : sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
     if (r.type === 'construction' && !isNaN(a)) procure(a, 'construction', f.vat, /입찰\s*진행/.test(r.basis || '') && !sole.bid ? {...sole, bid:'입찰'} : sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
     if (r.type === 'service' && !isNaN(a) && !onlineSvc(r)) procure(a, 'service', f.vat, sole).forEach(p => add(lvC(p[0]), `${label.replace(/\s*계약$/, '')} 계약`, msgC(p[0], p[1]), p[2]));
     if (r.type === 'lecture' && !(/원고료/.test(r.content) && !/특강|강사|강연|강의료/.test(r.content))){
@@ -3318,7 +3481,9 @@ function runChecks(f){
       if (/최대/.test(r.basis))
         add('info', `${label} 최대 기준 편성`, '「최대 ○회」처럼 상한으로 편성한 금액이 있습니다. 실제 지급 기준(달성 조건)을 정해 두고, 남는 금액은 집행하지 않습니다');
     }
-    if (r.type === 'scholarship'){
+    if (r.type === 'scholarship' && /재원:\s*교비/.test(r.basis || ''))   // 교비 장학금은 혁신사업비 장학금 기준 대상이 아님 (2026-12-29, 373)
+      add('ok', `${label} 재원`, '교비로 지급하는 장학금입니다. 혁신사업비 장학금 기준은 적용하지 않았습니다. 교내 장학금 기준을 따르세요');
+    else if (r.type === 'scholarship'){
       const B = G + '32쪽, 67쪽';
       // 지급 기준·대상 선정 절차
       // 소득구간·파견국가별 차등 지급처럼 신청 자격·지급 기준을 적은 것도 선정 기준으로 인정
@@ -3370,6 +3535,24 @@ function runChecks(f){
       add('info', `${label} 증빙`, '자문 수행을 확인할 수 있는 자문의견서 등의 근거서류를 구비하여 주시기 바랍니다', B34);
     }
   });
+  // 조달수수료 검산: 요율(%)이 적혀 있으면 조달 물품 금액 × 요율과 비교 (사용자 지시 2026-12-29, 378)
+  rows.filter(r => /조달\s*(?:청\s*)?수수료/.test(r.content)).forEach(r => {
+    const m = `${r.content} ${r.basis || ''}`.match(/(\d+(?:\.\d+)?)\s*[%％]/), fee = num(r.amount);
+    if (!m || !(fee > 0)) return;
+    const rate = Number(m[1]) / 100, sum = l => l.reduce((t, x) => t + (num(x.amount) || 0), 0);
+    const others = rows.filter(x => !/수수료/.test(x.content)), goods = others.filter(x => x.type === 'goods' && !NOT_MAS.test(x.content));
+    const base = sum(goods), want = Math.round(base * rate), near = v => Math.abs(v - fee) <= Math.max(1000, fee * 0.01);   // 품목별 끝수 처리 차이는 허용
+    if (!base) return;
+    if (near(want)) add('ok', '조달수수료', `조달 물품 ${won(base)} × ${m[1]}% = 약 ${won(want)}`);
+    else {
+      const ex = others.filter(x => !goods.includes(x));
+      add('warn', '조달수수료', `조달 물품 ${won(base)} × ${m[1]}% = 약 ${won(want)}인데 ${won(fee)}으로 적혀 있습니다.${ex.length && near(sum(others) * rate) ? ` 조달 물품이 아닌 항목(${ex.map(x => x.content).join(', ')})까지 넣어 계산한 금액과 비슷합니다.` : ''} 수수료 계산 기준과 합계를 확인하세요`);
+    }
+  });
+  if (masRows.length){
+    const tot = masRows.reduce((t, r) => t + num(r.amount), 0);
+    procure(tot, 'goods', f.vat, sole).forEach(p => add(lvC(p[0]), `물품 ${masRows.length}종 합계(${won(tot)}) 계약`, msgC(p[0], p[1]), p[2]));
+  }
   if (oneBuy){
     // 계약 방법이 섞인 경우('경쟁입찰(설치공사), 단가계약품 구매(컴퓨터)'): 단가계약 품목과 나머지를 나눠 판정 (사용자 지시 2026-12-07)
     // 단가계약 품목 = 행 비고·내용에 '단가계약'이 있거나, 본문 '단가계약…(품목명)'의 괄호 속 이름이 행 이름에 들어 있는 것
@@ -3653,7 +3836,7 @@ function runChecks(f){
 
   // 기자재 구입
   const itemNames = (f.items || []).map(t => t.name).join(' ');
-  const EQUIP = /기자재|PC|컴퓨터|노트북|모니터|복합기|프린터|장비|서버|태블릿|스캐너|카메라|프로젝터|측정기|분석기|현미경|원심분리기|계측기|오실로스코프|분광|센서|기기|장치/i;
+  const EQUIP = /기자재|PC|컴퓨터|노트북|모니터|사이니지|복합기|프린터|장비|서버|태블릿|스캐너|카메라|프로젝터|측정기|분석기|현미경|원심분리기|계측기|오실로스코프|분광|센서|기기|장치/i;
   const bimok = bimokOf();
   // 기자재 활용계획서·관리대장, 3천만 원 이상 심의는 비목이 '실험·실습 기자재 구입·운영비'일 때만 (지침 25쪽 표)
   const isEquip = rows.some(r => r.type === 'goods') && (bimok === 'equip' || EQUIP.test(itemNames + ' ' + rows.map(r => r.content + ' ' + r.basis).join(' ')));
@@ -3703,11 +3886,15 @@ function runChecks(f){
       }
     }
   }
+  // 계약·구독 기간이 한 사업연도를 넘음 (사용자 지시 2026-12-29)
+  const overYr = /대학\s*혁신\s*지원\s*사업|\[혁신\]/.test(T) ? overYearSpans(T) : [];
+  if (overYr.length) add('err', '계약기간', `계약(구독)기간(${overYr.join(', ')})이 한 사업연도(3월~다음 해 2월)를 넘습니다. 혁신사업비 계약은 해당 사업연도 안에서만 기간을 정할 수 있습니다. 사업연도별로 나누어 계약하고, 연장은 다음 연도 예산 확보 후 따로 품의하세요. 교비로 내는 부분이 있으면 재원별로 기간을 나누어 적으세요`, G + '15쪽');
   // 계약기간: '진행업체/개발기간: 업체 / 4개월 이내'처럼 업체명이 섞여도 기간 부분만
   const perLine = T.split('\n').find(l => /(개발|계약|용역|과업|수행|공사)\s*기간/.test(l)) || '';
   const perM = perLine.match(/\d{4}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\.?\s*[~∼-]\s*(\d{4}\s*\.\s*)?\d{1,2}\s*\.\s*\d{1,2}\.?|(계약\s*(체결)?|착공)\s*일로?부터\s*\d+\s*(개월|일)\s*(간|이내)?|\d+\s*(개월|주|일)\s*(이내)?/);
   const per = perM ? [null, perM[0]] : null;
-  if (per && /용역|계약|개발|구축|공사/.test(T) && fyPay)
+  if (overYr.length){ /* 위에서 🔴로 안내 */ }
+  else if (per && /용역|계약|개발|구축|공사/.test(T) && fyPay)
     add('ok', '계약기간', `계약기간(${per[1].trim()}): ${FY_OK}`, G + '15쪽');
   else if (per && /용역|계약|개발|구축|공사/.test(T))
     add('info', '계약기간', `계약기간(${per[1].trim()})과 대금 지급이 사업기간(${f.to || '익년 2월 말'}) 안에 끝나야 합니다. 1·2월로 넘어가면 다음 사업연도 기간과 겹칩니다`, G + '15쪽');
@@ -3717,6 +3904,14 @@ function runChecks(f){
   // 물품을 먼저 사고 나중에 결재(선구입·선조치·사후 결재)한 기안: 사전 품의가 원칙 (삼일 45쪽, 2026-12-22 363)
   { const pm = (f.text || '').match(/(?<![가-힣])선\s?(구입|조치|구매)|사후\s*(결재|품의)/);
     if (pm) add('warn', '사전 품의', `본문에 '${pm[0]}'이 적혀 있습니다. 사업비는 사전 품의(결재) 후 집행이 원칙이며, 사전 품의·증빙 서류·결과물(검수서류·사진)이 서로 일치해야 합니다. 개인 카드로 먼저 결제한 뒤 보전받는 방식은 원칙적으로 인정되지 않으니 사후 처리 사유와 증빙을 확인하세요`, '대학재정지원사업 삼일회계법인 자료 45쪽'); }
+  if (sole.bid && !/결과\s*보고|낙찰|개찰\s*결과|(계약|업체)\s*체결/.test(T.slice(0, 500))){
+    const bn = brandNames(T);
+    if (bn.length) add('warn', '상표·모델 지정', `입찰 기안의 품명·규격에 특정 상표·모델이 적혀 있습니다(${bn.slice(0, 5).join(', ')}). 특정 업체·제품만 참가할 수 있게 상표·모델을 지정하는 입찰은 금지됩니다. 품명에서 상표를 빼고, 참고용 기준 모델이면 '동등 이상 제품 가능'을 적으세요(제품사양서·입찰공고도 함께)`, BX + '14쪽');
+  }
+  attachGaps(T).forEach(g => {
+    const miss = []; for (let q = g.prev + 1; q < g.next; q++) miss.push(q);
+    add('warn', '붙임 번호', `붙임 ${miss.join(', ')}번이 빠졌습니다(${g.prev ? g.prev + '번 다음이' : '첫 번호가'} ${g.next}번 '${g.name}'). 빠진 붙임이 있는지, 번호를 잘못 적었는지 확인하세요`);
+  });
   if (att.length) add('info', '첨부 확인', `본문에 첨부 ${att.length}건이 적혀 있습니다. 첨부파일을 확인하세요` + att.map((a, k) => ` ▸ ${att.length > 1 ? (k + 1) + '. ' : ''}${a}`).join(''));
   // 설문조사 + 경품(기프티콘 등): 발송을 위해 연락처를 받으면 개인정보 수집·이용 동의 필요
   if (/설문|수요\s*조사|만족도\s*조사|실태\s*조사/.test(T) && rows.some(r => r.type === 'voucher' || r.type === 'gift'))
@@ -4084,7 +4279,7 @@ function mergeExtract(rule, ai){
   return {out, src};
 }
 
-if (typeof module !== 'undefined') module.exports = {maskText, extract, runChecks, parseKoreanAmount, buildAiRequest, parseAiResponse, mergeExtract, AI_SCHEMA, buildClovaRequest, parseClovaResponse, parseBudgetTable, parseBudgetItems, parseExprs, parseAttachments};
+if (typeof module !== 'undefined') module.exports = {maskText, extract, runChecks, parseKoreanAmount, buildAiRequest, parseAiResponse, mergeExtract, AI_SCHEMA, buildClovaRequest, parseClovaResponse, parseBudgetTable, parseBudgetItems, parseExprs, parseAttachments, overYearSpans, attachGaps, brandNames};
 </script>
 
 <script>
